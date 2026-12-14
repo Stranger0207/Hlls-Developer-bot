@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
+import random
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -19,6 +22,7 @@ class Database:
     def __init__(self, db_path: str) -> None:
         self.db_path = db_path
         self._conn: aiosqlite.Connection | None = None
+        self._welcome_lock = asyncio.Lock()
 
     @property
     def conn(self) -> aiosqlite.Connection:
@@ -302,3 +306,58 @@ class Database:
             (key, value),
         )
         await self.conn.commit()
+
+    async def pop_next_welcome_index(self, pool_size: int) -> int:
+        """Pop the next non-repeating welcome message index from a persisted deck."""
+        if pool_size < 1:
+            raise ValueError("pool_size must be at least 1")
+
+        async with self._welcome_lock:
+            raw_queue = await self.get_setting("welcome_unused_indices")
+            raw_last = await self.get_setting("welcome_last_index")
+
+            last_index: int | None = None
+            if raw_last is not None:
+                try:
+                    last_index = int(raw_last)
+                except ValueError:
+                    last_index = None
+
+            queue: list[int] = []
+            if raw_queue:
+                try:
+                    parsed = json.loads(raw_queue)
+                except (ValueError, TypeError):
+                    parsed = []
+                if isinstance(parsed, list):
+                    seen: set[int] = set()
+                    for item in parsed:
+                        if (
+                            isinstance(item, int)
+                            and not isinstance(item, bool)
+                            and 0 <= item < pool_size
+                            and item not in seen
+                        ):
+                            seen.add(item)
+                            queue.append(item)
+
+            if not queue:
+                queue = list(range(pool_size))
+                random.shuffle(queue)
+                if pool_size > 1 and last_index is not None and queue[0] == last_index:
+                    queue[0], queue[-1] = queue[-1], queue[0]
+
+            chosen = queue.pop(0)
+            await self.conn.executemany(
+                """
+                INSERT INTO settings (key, value)
+                VALUES (?, ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                [
+                    ("welcome_unused_indices", json.dumps(queue)),
+                    ("welcome_last_index", str(chosen)),
+                ],
+            )
+            await self.conn.commit()
+            return chosen

@@ -59,6 +59,20 @@ def group_start_keyboard(bot_username: str) -> InlineKeyboardMarkup:
     )
 
 
+def welcome_bot_keyboard(bot_username: str) -> InlineKeyboardMarkup:
+    """Deep-link button posted beneath welcome messages in the General topic."""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="ورود به ربات 🤖",
+                    url=f"https://t.me/{bot_username}?start=welcome",
+                )
+            ]
+        ]
+    )
+
+
 def admin_main_keyboard(allow_change: bool) -> InlineKeyboardMarkup:
     """Main admin control panel keyboard."""
     change_label = (

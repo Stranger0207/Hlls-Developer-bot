@@ -49,7 +49,7 @@ async def run() -> None:
         await bot.delete_webhook(drop_pending_updates=True)
         await dp.start_polling(
             bot,
-            allowed_updates=["message", "callback_query"],
+            allowed_updates=["message", "callback_query", "chat_member"],
         )
     finally:
         await db.close()

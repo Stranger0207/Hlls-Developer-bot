@@ -3,18 +3,21 @@
 from __future__ import annotations
 
 import logging
+import time
 
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramAPIError
-from aiogram.filters import Command
-from aiogram.types import Message
+from aiogram.filters import ChatMemberUpdatedFilter, Command, IS_MEMBER, IS_NOT_MEMBER
+from aiogram.types import ChatMemberUpdated, Message
 
 from bot.config import Config, TEAMS_BY_KEY
 from bot.database import Database
 from bot.keyboards import group_start_keyboard
-from bot.services import apply_member_tag
+from bot.services import apply_member_tag, send_welcome_message
 
 logger = logging.getLogger(__name__)
+
+WELCOME_DEDUP_TTL_SECONDS = 60.0
 
 
 def _has_real_content(message: Message) -> bool:
@@ -42,6 +45,24 @@ def create_group_router(group_id: int) -> Router:
     """Create a router bound strictly to the configured forum supergroup."""
     router = Router(name="group")
     router.message.filter(F.chat.id == group_id)
+    router.chat_member.filter(F.chat.id == group_id)
+
+    recent_welcomes: dict[int, float] = {}
+
+    def _claim_welcome_slot(user_id: int) -> bool:
+        """Atomically claim a short-lived dedup slot across join update paths."""
+        now = time.monotonic()
+        expired = [
+            uid
+            for uid, ts in recent_welcomes.items()
+            if now - ts > WELCOME_DEDUP_TTL_SECONDS
+        ]
+        for uid in expired:
+            recent_welcomes.pop(uid, None)
+        if user_id in recent_welcomes:
+            return False
+        recent_welcomes[user_id] = now
+        return True
 
     @router.message(Command("setlogtopic"))
     async def handle_set_log_topic(
@@ -71,6 +92,33 @@ def create_group_router(group_id: int) -> Router:
             "سلام! برای انتخاب گروهت در Hills Developer Community و دریافت ممبر تگ، روی دکمه زیر بزن 👇",
             reply_markup=group_start_keyboard(username),
         )
+
+    @router.message(F.new_chat_members)
+    async def handle_new_chat_members(
+        message: Message, bot: Bot, db: Database, config: Config
+    ) -> None:
+        """Delete Telegram's join service message and welcome newcomers in General."""
+        try:
+            await message.delete()
+        except TelegramAPIError as exc:
+            logger.warning(
+                "Could not delete join message %s: %s", message.message_id, exc
+            )
+
+        for member in message.new_chat_members or ():
+            if member.is_bot or not _claim_welcome_slot(member.id):
+                continue
+            await send_welcome_message(bot=bot, db=db, config=config, user=member)
+
+    @router.chat_member(ChatMemberUpdatedFilter(IS_NOT_MEMBER >> IS_MEMBER))
+    async def handle_chat_member_joined(
+        event: ChatMemberUpdated, bot: Bot, db: Database, config: Config
+    ) -> None:
+        """Fallback welcome when Telegram suppresses new_chat_members service messages."""
+        member = event.new_chat_member.user
+        if member.is_bot or not _claim_welcome_slot(member.id):
+            return
+        await send_welcome_message(bot=bot, db=db, config=config, user=member)
 
     @router.message()
     async def handle_group_message(
